@@ -288,51 +288,59 @@ const ic={pause:'<svg viewBox="0 0 24 24"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/><
 const hi=()=>{const h=new Date().getHours();return h<11?"Selamat pagi":h<15?"Selamat siang":h<18?"Selamat sore":"Selamat malam"};
 
 const AU=new Audio(),PV={};AU.preload="none";
-function tip(m,u){const x=$("#toast");x.innerHTML=esc(m)+(u?` <a href="${esc(u)}" target="_blank" rel="noopener">Buka di Apple Music</a>`:"");x.hidden=false;clearTimeout(tip.t);tip.t=setTimeout(()=>x.hidden=true,4500)}
+function tip(m,u){const x=$("#toast");x.innerHTML=esc(m)+(u?` <a href="${esc(u)}" target="_blank" rel="noopener">Buka di Apple Music</a>`:"");x.hidden=false;clearTimeout(tip.t);tip.t=setTimeout(()=>x.hidden=true,5000)}
 
 async function preview(s){
   if(s.url in PV)return PV[s.url];
   const raw=`${s.title} ${s.artist}`, q=encodeURIComponent(raw);
-  const urls=[
-    `${SL}/search?type=track&q=${q}`,
-    `${SL}/search/track/${q}.json`
+  let slErr="";
+  const attempts=[
+    ()=>fetch(`${SL}/search?type=track&q=${q}`),
+    ()=>fetch(`${SL}/search`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({type:"track",query:raw,q:raw})}),
+    ()=>fetch(`${SL}/search/track/${q}.json`)
   ];
-  for(const uSearch of urls){
+  for(const run of attempts){
     try{
-      const sr=await(await fetch(uSearch)).json();
+      const r=await run();
+      if(!r.ok){slErr=`SL HTTP ${r.status}`;continue}
+      const sr=await r.json();
       const list=sr.metas||sr.results||sr.tracks||sr.items||(Array.isArray(sr)?sr:[]);
       const hit=list[0];
-      const id=hit?.id||hit?.trackId||hit?.url;
+      const id=hit?.id||hit?.trackId||hit?.isrc||hit?.url;
       if(id){
-        const uStream=uSearch.includes("?")?`${SL}/stream?type=track&id=${encodeURIComponent(id)}`:`${SL}/stream/track/${encodeURIComponent(id)}.json`;
-        const st=await(await fetch(uStream)).json();
-        const stm=(st.streams||st.results||[st])[0];
-        const audioUrl=stm?.url||stm?.streamUrl||stm?.link;
-        if(audioUrl)return PV[s.url]={u:audioUrl,src:"Soundlink"};
+        const stRes=await fetch(`${SL}/stream?type=track&id=${encodeURIComponent(id)}`);
+        if(stRes.ok){
+          const st=await stRes.json();
+          const stm=(st.streams||st.results||[st])[0];
+          const audioUrl=stm?.url||stm?.streamUrl||stm?.link;
+          if(audioUrl)return PV[s.url]={u:audioUrl,src:"Soundlink"};
+        }else{slErr=`SL Stream HTTP ${stRes.status}`}
       }
+    }catch(e){slErr="SL CORS/Net"}
+  }
+  for(const cc of ["us","id"]){
+    try{
+      const res=await(await fetch(`https://itunes.apple.com/search?entity=song&country=${cc}&limit=1&term=${q}`)).json();
+      const u=res.results?.[0]?.previewUrl||null;
+      if(u)return PV[s.url]={u,src:`Pratinjau (${slErr||"iTunes"})`};
     }catch(e){}
   }
-  try{
-    const res=await(await fetch(`https://itunes.apple.com/search?entity=song&country=us&limit=1&term=${q}`)).json();
-    const u=res.results?.[0]?.previewUrl||null;
-    if(u)return PV[s.url]={u,src:"Pratinjau"};
-  }catch(e){}
-  return PV[s.url]=null;
+  return PV[s.url]={u:null,err:slErr};
 }
 
 async function toggle(force){
   const k=S.i,s=S.d.topSongs[k];
   if(!force&&AU.k===k&&!AU.paused)return AU.pause();
   if(AU.k!==k){
-    tip("Mencari stream Soundlink...");
+    tip("Memuat audio...");
     const res=await preview(s);
     $("#toast").hidden=true;
     if(k!==S.i)return;
-    if(!res?.u)return tip("Stream tidak tersedia.",s.url);
+    if(!res?.u)return tip(`Gagal memutar (${res?.err||"tidak ditemukan"}).`,s.url);
     AU.src=res.u;AU.k=k;
     const tag=$("#player .src-tag");if(tag)tag.textContent=res.src;
   }
-  AU.play().catch(()=>tip("Audio tidak bisa diputar.",s.url));
+  AU.play().catch(()=>tip("Browser memblokir autoplay, klik tombol play lagi.",s.url));
 }
 function go(d){const L=S.d.topSongs.length;pick((S.i+d+L)%L,true)}
 AU.onplay=AU.onpause=()=>{const g=$("#player .go");if(g)g.innerHTML=AU.paused?ic.play:ic.pause;document.body.classList.toggle("playing",!AU.paused)};
@@ -415,6 +423,7 @@ function openAlbum(i){
 }
 function closeSheet(){$("#sheet").hidden=true;document.body.style.overflow="";if(S.last&&S.last.isConnected)S.last.focus();S.last=null}
 async function load(){
+  S.q="";$("#qry").value="";
   $("#app").innerHTML='<div class="sk"></div>'.repeat(5);
   try{
     const res=await fetch(`${API}?${new URLSearchParams({country:$("#country").value,limit:$("#limit").value})}`);
